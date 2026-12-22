@@ -34,6 +34,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinUIAnalyzer" PrivateAssets="all" />
+    <PackageReference Include="YamlDotNet" />
     <ProjectReference Include="..\Pixelery.Core\Pixelery.Core.csproj" />
     <ProjectReference Include="..\Pixelery.Updates\Pixelery.Updates.csproj" />
     <EmbeddedResource Include="Localization\*.json" LogicalName="$(AssemblyName).Localization.%(Filename)%(Extension)" />
