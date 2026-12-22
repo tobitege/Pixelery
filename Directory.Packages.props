@@ -16,5 +16,6 @@
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
     <PackageVersion Include="SkiaSharp" Version="4.159.0" />
     <PackageVersion Include="SkiaSharp.HarfBuzz" Version="4.159.0" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 </Project>

@@ -30,6 +30,8 @@
     <PackageReference Include="Chrome.DevTools.WinUI" Condition="'$(Configuration)' == 'Debug'" />
     <!-- CDP currently brings SQLite 2.1.11, which has a known native-library vulnerability. -->
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Condition="'$(Configuration)' == 'Debug'" />
+    <!-- CDP also brings YamlDotNet 16.3.0, which is affected by GHSA-r5w3-c3gf-w53h. -->
+    <PackageReference Include="YamlDotNet" Condition="'$(Configuration)' == 'Debug'" />
     <PackageReference Include="Flowery.WinUI" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" PrivateAssets="all" />
