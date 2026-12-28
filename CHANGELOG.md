@@ -5,15 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.1] - unreleased
+## [0.5.2] - 2026-12-28
 
 ### Changed
 
-- Updated SkiaSharp to 4.155.0 (#20, #21).
+- Updated SkiaSharp and SkiaSharp.HarfBuzz to 4.159.0 for image rendering and text shaping (#39).
+- Updated Flowery.WinUI to 1.13.0 and Windows App SDK to 2.7.2 (#43, #46).
 
 ### Security
 
-- Require .NET SDK 10.0.404 so releases bundle the patched .NET 10.0.15 runtime.
+- Updated to .NET SDK 10.0.405 so the self-contained app and CLI bundle the patched .NET 10.0.16 runtime (#42).
+- Updated the Debug-only Chrome DevTools dependencies to SQLite 3.53.3 and patched YamlDotNet 18.1.2 (#32, #49).
 
 ## [0.5.0] - 2026-10-21
 
