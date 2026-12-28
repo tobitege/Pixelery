@@ -136,7 +136,11 @@ public sealed partial class SettingsView
         Debug.WriteLine(line);
         try
         {
-            var directory = AppSettings.StateDirectory;
+            // Keep diagnostics under the OS user profile even when the settings folder is overridden.
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!System.IO.Path.IsPathFullyQualified(localAppData))
+                return;
+            var directory = System.IO.Path.Combine(localAppData, "Pixelery");
             Directory.CreateDirectory(directory);
             await File.AppendAllTextAsync(System.IO.Path.Combine(directory, "updater.log"), line).ConfigureAwait(false);
         }
