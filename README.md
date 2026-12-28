@@ -244,6 +244,8 @@ Pixelery never checks for or downloads updates in the background, and it verifie
 The update installs both the app and the CLI, keeps your settings and restarts Pixelery. Finish a running generation first.
 With a portable copy, the update installs Pixelery for your user account and leaves the extracted files untouched.
 
+If the check fails, open **Settings → Data folder** and look in `updater.log`. The log distinguishes HTTP or network errors, detached signature failures, and invalid feed data.
+
 ## License
 
 MIT License. Copyright (c) 2026 by @tobitege. See [LICENSE](LICENSE).

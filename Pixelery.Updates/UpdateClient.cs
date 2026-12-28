@@ -29,14 +29,23 @@ public sealed class UpdateClient(HttpClient http, string publicKey)
 
     public async Task<UpdateRelease?> CheckAsync(Version current, CancellationToken cancellationToken)
     {
-        var data = await ReadBoundedAsync(Feed, 1024 * 1024, cancellationToken).ConfigureAwait(false);
-        var signature = Encoding.UTF8.GetString(await ReadBoundedAsync(new Uri(Feed + ".signature"), 1024, cancellationToken).ConfigureAwait(false)).Trim();
-        Verify(data, signature);
-        using var input = new MemoryStream(data);
-        using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 1024 * 1024 });
-        var document = XDocument.Load(reader);
+        var data = await ReadMetadataAsync(detachedSignature: false, cancellationToken).ConfigureAwait(false);
+        var signatureBytes = await ReadMetadataAsync(detachedSignature: true, cancellationToken).ConfigureAwait(false);
+        Verify(data, Encoding.UTF8.GetString(signatureBytes).Trim());
+
+        XDocument document;
+        try
+        {
+            using var input = new MemoryStream(data);
+            using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 1024 * 1024 });
+            document = XDocument.Load(reader);
+        }
+        catch (XmlException ex)
+        {
+            throw new UpdateCheckException(UpdateCheckFailure.InvalidFeed, "Update feed is not valid XML.", ex);
+        }
         if (document.Root?.Name != "rss" || document.Root.Element("channel") is not { } channel)
-            throw new InvalidDataException("Invalid update feed.");
+            throw new UpdateCheckException(UpdateCheckFailure.InvalidFeed, "Update feed is missing an RSS channel.");
 
         UpdateRelease? latest = null;
         foreach (var enclosure in channel.Elements("item").Elements("enclosure"))
@@ -45,7 +54,7 @@ public sealed class UpdateClient(HttpClient http, string publicKey)
                 continue;
             var versionText = (string?)enclosure.Attribute(Sparkle + "version");
             if (!Version.TryParse(versionText, out var version) || version.Build < 0 || version.Revision > 0)
-                throw new InvalidDataException("Invalid update version.");
+                throw new UpdateCheckException(UpdateCheckFailure.InvalidFeed, "Update feed contains an invalid version.");
             // Three-part release versions and four-part assembly versions compare equally.
             version = new Version(version.Major, version.Minor, version.Build);
             var installed = new Version(current.Major, current.Minor, Math.Max(0, current.Build));
@@ -54,10 +63,10 @@ public sealed class UpdateClient(HttpClient http, string publicKey)
             var expected = new Uri($"https://github.com/tobitege/Pixelery/releases/download/v{version}/Pixelery-Setup-{version}-x64.exe");
             if (!Uri.TryCreate((string?)enclosure.Attribute("url"), UriKind.Absolute, out var url) || url != expected ||
                 !long.TryParse((string?)enclosure.Attribute("length"), NumberStyles.None, CultureInfo.InvariantCulture, out var length) || length <= 0 || length > MaximumInstallerSize)
-                throw new InvalidDataException("Invalid update download.");
-            signature = (string?)enclosure.Attribute(Sparkle + "signature") ?? "";
-            if (Convert.FromBase64String(signature).Length != 64)
-                throw new InvalidDataException("Invalid update signature.");
+                throw new UpdateCheckException(UpdateCheckFailure.InvalidFeed, "Update feed contains an invalid installer URL or length.");
+            var signature = (string?)enclosure.Attribute(Sparkle + "signature") ?? "";
+            if (!HasSignatureEncoding(signature))
+                throw new UpdateCheckException(UpdateCheckFailure.InvalidFeed, "Update feed contains an invalid installer signature field.");
             latest = new UpdateRelease(version, url, length, signature);
         }
         return latest;
@@ -127,25 +136,56 @@ public sealed class UpdateClient(HttpClient http, string publicKey)
 
     private void Verify(byte[] bytes, string signature)
     {
+        if (!HasSignatureEncoding(signature))
+            throw new UpdateCheckException(UpdateCheckFailure.Signature, "Detached feed signature is malformed.");
         var verifier = new Ed25519Checker(SecurityMode.Strict, publicKey, publicKeyFile: null);
         if (verifier.VerifySignature(signature, bytes) != ValidationResult.Valid)
-            throw new InvalidDataException("Update feed signature verification failed.");
+            throw new UpdateCheckException(UpdateCheckFailure.Signature, "Detached feed signature does not match the update feed.");
     }
 
-    private async Task<byte[]> ReadBoundedAsync(Uri uri, int maximum, CancellationToken cancellationToken)
+    private static bool HasSignatureEncoding(string signature)
     {
-        using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var buffer = new MemoryStream();
-        var block = new byte[8192];
-        int read;
-        while ((read = await source.ReadAsync(block, cancellationToken).ConfigureAwait(false)) != 0)
+        Span<byte> decoded = stackalloc byte[64];
+        return Convert.TryFromBase64String(signature, decoded, out var length) && length == decoded.Length;
+    }
+
+    private async Task<byte[]> ReadMetadataAsync(bool detachedSignature, CancellationToken cancellationToken)
+    {
+        var uri = detachedSignature ? new Uri(Feed + ".signature") : Feed;
+        var resource = detachedSignature ? "detached feed signature" : "update feed";
+        var maximum = detachedSignature ? 1024 : 1024 * 1024;
+        try
         {
-            if (buffer.Length + read > maximum)
-                throw new InvalidDataException("Update metadata is too large.");
-            buffer.Write(block, 0, read);
+            using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            await using var source = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var buffer = new MemoryStream();
+            var block = new byte[8192];
+            int read;
+            while ((read = await source.ReadAsync(block, cancellationToken).ConfigureAwait(false)) != 0)
+            {
+                if (buffer.Length + read > maximum)
+                {
+                    var failure = detachedSignature ? UpdateCheckFailure.Signature : UpdateCheckFailure.InvalidFeed;
+                    throw new UpdateCheckException(failure, $"The {resource} exceeds its size limit.");
+                }
+                buffer.Write(block, 0, read);
+            }
+            return buffer.ToArray();
         }
-        return buffer.ToArray();
+        catch (HttpRequestException ex)
+        {
+            var detail = ex.StatusCode is { } status ? $"HTTP {(int)status}" : ex.HttpRequestError.ToString();
+            throw new UpdateCheckException(UpdateCheckFailure.Http, $"Could not fetch the {resource}: {detail}.", ex);
+        }
+        catch (IOException ex)
+        {
+            var detail = ex is HttpIOException httpError ? httpError.HttpRequestError.ToString() : "response read failed";
+            throw new UpdateCheckException(UpdateCheckFailure.Http, $"Could not read the {resource}: {detail}.", ex);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new UpdateCheckException(UpdateCheckFailure.Http, $"The {resource} request was interrupted or timed out.", ex);
+        }
     }
 }

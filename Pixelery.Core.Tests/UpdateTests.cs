@@ -19,14 +19,15 @@ public sealed class UpdateTests
         </item></channel></rss>
         """);
 
-    private (UpdateClient Client, HttpClient Http) Client(byte[] feed, byte[]? payload = null, string? signature = null)
+    private (UpdateClient Client, HttpClient Http) Client(byte[] feed, byte[]? payload = null, string? signature = null,
+        Func<string, HttpStatusCode>? status = null)
     {
         var http = new HttpClient(new Handler(request =>
         {
             var url = request.RequestUri!.AbsoluteUri;
             var data = url.EndsWith(".signature", StringComparison.Ordinal) ? Encoding.UTF8.GetBytes(signature ?? Sign(feed))
                 : url.EndsWith(".xml", StringComparison.Ordinal) ? feed : payload ?? Installer;
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data) };
+            return new HttpResponseMessage(status?.Invoke(url) ?? HttpStatusCode.OK) { Content = new ByteArrayContent(data) };
         }));
         return (new UpdateClient(http, Convert.ToBase64String(Ed25519.PublicKeyFromSeed(_seed))), http);
     }
@@ -57,7 +58,78 @@ public sealed class UpdateTests
     {
         var (client, http) = Client(Feed(), signature: Sign(Encoding.UTF8.GetBytes("different feed")));
         using (http)
-            await Assert.ThrowsAsync<InvalidDataException>(() => client.CheckAsync(new Version(0, 2, 0), default));
+        {
+            var failure = await Assert.ThrowsAsync<UpdateCheckException>(() => client.CheckAsync(new Version(0, 2, 0), default));
+            Assert.Equal(UpdateCheckFailure.Signature, failure.Failure);
+            Assert.Contains("does not match", failure.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(".xml", "update feed")]
+    [InlineData(".signature", "detached feed signature")]
+    public async Task ReportsHttpStatusAndFailedFeedResource(string suffix, string resource)
+    {
+        var (client, http) = Client(Feed(), status: url => url.EndsWith(suffix, StringComparison.Ordinal)
+            ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
+        using (http)
+        {
+            var failure = await Assert.ThrowsAsync<UpdateCheckException>(() => client.CheckAsync(new Version(0, 2, 0), default));
+            Assert.Equal(UpdateCheckFailure.Http, failure.Failure);
+            Assert.Contains(resource, failure.Message);
+            Assert.Contains("HTTP 503", failure.Message);
+        }
+    }
+
+    [Fact]
+    public async Task ReportsTransportFailureWithoutRawExceptionMessage()
+    {
+        using var http = new HttpClient(new Handler(_ =>
+            throw new HttpRequestException(HttpRequestError.NameResolutionError, "Raw request details")));
+        var client = new UpdateClient(http, UpdateClient.PublicKey);
+
+        var failure = await Assert.ThrowsAsync<UpdateCheckException>(() => client.CheckAsync(new Version(0, 2, 0), default));
+        Assert.Equal(UpdateCheckFailure.Http, failure.Failure);
+        Assert.Contains("NameResolutionError", failure.Message);
+        Assert.DoesNotContain("Raw request details", failure.Message);
+    }
+
+    [Fact]
+    public async Task ReportsRequestTimeoutSeparatelyFromUserCancellation()
+    {
+        using var http = new HttpClient(new Handler(_ => throw new TaskCanceledException("Request timed out")));
+        var client = new UpdateClient(http, UpdateClient.PublicKey);
+
+        var failure = await Assert.ThrowsAsync<UpdateCheckException>(() => client.CheckAsync(new Version(0, 2, 0), default));
+        Assert.Equal(UpdateCheckFailure.Http, failure.Failure);
+        Assert.Contains("timed out", failure.Message);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(12)]
+    [InlineData(1025)]
+    public async Task ReportsMalformedOrOversizedDetachedSignature(int length)
+    {
+        var (client, http) = Client(Feed(), signature: new string('!', length));
+        using (http)
+        {
+            var failure = await Assert.ThrowsAsync<UpdateCheckException>(() => client.CheckAsync(new Version(0, 2, 0), default));
+            Assert.Equal(UpdateCheckFailure.Signature, failure.Failure);
+        }
+    }
+
+    [Theory]
+    [InlineData("<rss><channel>")]
+    [InlineData("<rss/>")]
+    public async Task ReportsInvalidSignedFeedData(string xml)
+    {
+        var (client, http) = Client(Encoding.UTF8.GetBytes(xml));
+        using (http)
+        {
+            var failure = await Assert.ThrowsAsync<UpdateCheckException>(() => client.CheckAsync(new Version(0, 2, 0), default));
+            Assert.Equal(UpdateCheckFailure.InvalidFeed, failure.Failure);
+        }
     }
 
     [Theory]
@@ -70,7 +142,10 @@ public sealed class UpdateTests
     {
         var (client, http) = Client(Feed(url: url, length: length));
         using (http)
-            await Assert.ThrowsAsync<InvalidDataException>(() => client.CheckAsync(new Version(0, 2, 0), default));
+        {
+            var failure = await Assert.ThrowsAsync<UpdateCheckException>(() => client.CheckAsync(new Version(0, 2, 0), default));
+            Assert.Equal(UpdateCheckFailure.InvalidFeed, failure.Failure);
+        }
     }
 
     [Theory]
