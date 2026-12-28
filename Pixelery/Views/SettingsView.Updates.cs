@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -61,9 +63,10 @@ public sealed partial class SettingsView
         {
             _updateStatusKey = "Update_Cancelled";
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             _updateStatusKey = "Update_Error";
+            await LogUpdateCheckFailureAsync(ex);
         }
         finally
         {
@@ -122,4 +125,29 @@ public sealed partial class SettingsView
     }
 
     private void UpdateCancel_Click(object sender, RoutedEventArgs e) => CancelUpdateOperation();
+
+    private static async Task LogUpdateCheckFailureAsync(Exception exception)
+    {
+        var detail = exception is UpdateCheckException failure
+            ? $"{failure.Failure}: {failure.Message}"
+            : $"Unexpected: {exception.GetType().Name} (0x{exception.HResult:X8}).";
+        var version = Core.AppInfo.Version(typeof(SettingsView).Assembly);
+        var line = $"[{DateTimeOffset.UtcNow:O}] Update check ({version}): {detail}{Environment.NewLine}";
+        Debug.WriteLine(line);
+        try
+        {
+            // Keep diagnostics under the OS user profile even when the settings folder is overridden.
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!System.IO.Path.IsPathFullyQualified(localAppData))
+                return;
+            var directory = System.IO.Path.Combine(localAppData, "Pixelery");
+            Directory.CreateDirectory(directory);
+            await File.AppendAllTextAsync(System.IO.Path.Combine(directory, "updater.log"), line).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A log write failure must not replace the updater's error status.
+            Debug.WriteLine($"Could not write updater.log: {ex.GetType().Name}");
+        }
+    }
 }
